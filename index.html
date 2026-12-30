@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<title>Trompeten-Bühne</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1a0826">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#1a0826;color:#fff5fb;font:600 18px/1.4 system-ui,sans-serif;padding:16px}
+form{display:grid;gap:14px;width:min(380px,100%);text-align:center}
+img{width:112px;height:112px;margin:auto}h1{font-size:30px;line-height:1.1;margin:0}
+input[type=password],input[type=text],button{font:inherit;width:100%;min-height:54px;padding:8px 16px;border-radius:14px;border:2px solid #6b3b88;background:#321047;color:inherit}
+button{background:#35e6d0;border-color:#35e6d0;color:#06231f;font-weight:800;cursor:pointer}button:disabled{opacity:.6}
+:focus-visible{outline:3px solid #ffe45c;outline-offset:2px}
+.c{display:flex;gap:10px;align-items:center;min-height:44px;text-align:left}.c input{width:24px;height:24px;flex:none}
+#msg{min-height:1.4em;margin:0;color:#ffe45c}
+</style></head><body>
+<form id="f">
+ <img src="icon-192.png" alt="">
+ <h1>Trompeten-Bühne</h1>
+ <div id="login" hidden>
+  <label for="pw">Passwort</label>
+  <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+  <label class="c"><input id="show" type="checkbox">Passwort anzeigen</label>
+  <label class="c"><input id="keep" type="checkbox" checked>Auf diesem Gerät merken</label>
+  <button id="go">Öffnen</button>
+ </div>
+ <p id="msg" role="status">Einen Moment …</p>
+</form>
+<script>{
+// Die App liegt verschlüsselt in app.enc. key.json enthält den öffentlichen Schlüssel und den mit dem Passwort
+// verschlüsselten privaten Schlüssel (PBKDF2-SHA256, AES-GCM). Alles wird nur im Browser entschlüsselt.
+const $=i=>document.getElementById(i),un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),C=crypto.subtle,te=new TextEncoder();
+const EC={name:'ECDH',namedCurve:'P-256'};
+const say=t=>$('msg').textContent=t;
+const db=(mode,fn)=>new Promise((ok,no)=>{const o=indexedDB.open('trompeten-buehne-schluessel',1);
+ o.onupgradeneeded=()=>o.result.createObjectStore('k');o.onerror=()=>no(o.error);
+ o.onsuccess=()=>{const t=o.result.transaction('k',mode),r=fn(t.objectStore('k'));t.oncomplete=()=>{o.result.close();ok(r.result)};t.onerror=()=>no(t.error)}});
+async function unlock(pw,k){
+ const base=await C.importKey('raw',te.encode(pw.normalize('NFC').trim()),'PBKDF2',false,['deriveKey']);
+ const aes=await C.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:un(k.salt),iterations:k.iter},base,{name:'AES-GCM',length:256},false,['decrypt']);
+ const raw=await C.decrypt({name:'AES-GCM',iv:un(k.iv)},aes,un(k.priv));
+ return C.importKey('pkcs8',raw,EC,false,['deriveBits']);
+}
+async function openApp(priv,buf){
+ const b=new Uint8Array(buf),eph=await C.importKey('raw',b.slice(0,65),EC,false,[]);
+ const sh=await C.importKey('raw',await C.deriveBits({name:'ECDH',public:eph},priv,256),'HKDF',false,['deriveKey']);
+ const aes=await C.deriveKey({name:'HKDF',hash:'SHA-256',salt:b.slice(0,65),info:te.encode('trompeten-buehne')},sh,{name:'AES-GCM',length:256},false,['decrypt']);
+ return new TextDecoder().decode(await C.decrypt({name:'AES-GCM',iv:b.slice(65,77)},aes,b.slice(77)));
+}
+const get=async u=>{const r=await fetch(u,{cache:'no-cache'});if(!r.ok)throw Error(u);return r};
+const start=html=>{document.open();document.write(html);document.close()};
+(async()=>{
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+ let k,app;
+ try{[k,app]=await Promise.all([get('key.json').then(r=>r.json()),get('app.enc').then(r=>r.arrayBuffer())])}
+ catch(e){say('Die App konnte nicht geladen werden. Bitte Internet prüfen und neu laden.');return}
+ try{const s=await db('readonly',o=>o.get('key'));if(s&&s.pub===k.pub){start(await openApp(s.priv,app));return}}catch(e){}
+ say('');$('login').hidden=false;$('pw').focus();
+ $('show').onchange=e=>$('pw').type=e.target.checked?'text':'password';
+ $('f').onsubmit=async e=>{e.preventDefault();$('go').disabled=true;say('Einen Moment …');
+  let priv;
+  try{priv=await unlock($('pw').value,k)}catch(x){say('Das Passwort stimmt nicht.');$('go').disabled=false;$('pw').select();return}
+  try{const html=await openApp(priv,app);
+   if($('keep').checked)try{await db('readwrite',o=>o.put({pub:k.pub,priv},'key'));navigator.storage?.persist?.()}catch(x){}
+   start(html)}
+  catch(x){say('Die App ließ sich nicht öffnen. Bitte neu laden.');$('go').disabled=false}};
+})();
+}</script></body></html>
